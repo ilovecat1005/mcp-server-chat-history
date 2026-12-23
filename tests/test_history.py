@@ -103,3 +103,83 @@ def datetime_utc(iso):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SearchFixTest(unittest.TestCase):
+    def _conv(self, title, ts, text, cid=None):
+        raw = {"title": title, "create_time": ts,
+               "mapping": {"a": {"id": "a", "parent": None, "children": [],
+                                 "message": {"author": {"role": "user"}, "create_time": ts,
+                                             "content": {"parts": [text]}}}},
+               "current_node": "a"}
+        if cid:
+            raw["id"] = cid
+        return raw
+
+    def test_search_newest_first_limit(self):
+        data = [self._conv("舊", T, "關鍵字 舊"),
+                self._conv("中", T + 86400 * 365, "關鍵字 中"),
+                self._conv("新", T + 86400 * 730, "關鍵字 新")]
+        convs = history.parse_conversations(data, "chatgpt")
+        r = history.search(convs, "關鍵字", limit=1)
+        self.assertEqual([x["title"] for x in r], ["新"])
+        r = history.search(convs, "關鍵字", limit=3)
+        self.assertEqual([x["title"] for x in r], ["新", "中", "舊"])
+
+    def test_chatgpt_current_branch_only(self):
+        raw = {"title": "分支", "create_time": T, "current_node": "c2",
+               "mapping": {
+                   "root": {"id": "root", "parent": None, "children": ["u1"], "message": None},
+                   "u1": {"id": "u1", "parent": "root", "children": ["a1", "a2"],
+                          "message": {"author": {"role": "user"}, "create_time": T,
+                                      "content": {"parts": ["問題"]}}},
+                   "a1": {"id": "a1", "parent": "u1", "children": [],
+                          "message": {"author": {"role": "assistant"}, "create_time": T + 1,
+                                      "content": {"parts": ["舊回答已改掉"]}}},
+                   "a2": {"id": "a2", "parent": "u1", "children": ["c2"],
+                          "message": {"author": {"role": "assistant"}, "create_time": T + 2,
+                                      "content": {"parts": ["新回答"]}}},
+                   "c2": {"id": "c2", "parent": "a2", "children": [],
+                          "message": {"author": {"role": "user"}, "create_time": T + 3,
+                                      "content": {"parts": ["追問"]}}},
+               }}
+        convs = history.parse_conversations([raw], "chatgpt")
+        texts = [m["text"] for m in convs[0]["messages"]]
+        self.assertEqual(texts, ["問題", "新回答", "追問"])
+
+    def test_chatgpt_no_current_node_latest_leaf(self):
+        raw = {"title": "分支", "create_time": T,
+               "mapping": {
+                   "u1": {"id": "u1", "parent": None, "children": ["a1", "a2"],
+                          "message": {"author": {"role": "user"}, "create_time": T,
+                                      "content": {"parts": ["問題"]}}},
+                   "a1": {"id": "a1", "parent": "u1", "children": [],
+                          "message": {"author": {"role": "assistant"}, "create_time": T + 1,
+                                      "content": {"parts": ["舊回答"]}}},
+                   "a2": {"id": "a2", "parent": "u1", "children": [],
+                          "message": {"author": {"role": "assistant"}, "create_time": T + 5,
+                                      "content": {"parts": ["最新回答"]}}},
+               }}
+        convs = history.parse_conversations([raw], "chatgpt")
+        texts = [m["text"] for m in convs[0]["messages"]]
+        self.assertEqual(texts, ["問題", "最新回答"])
+
+    def test_duplicate_titles_by_id(self):
+        data = [self._conv("同名", T, "第一場內容", cid="id-one"),
+                self._conv("同名", T + 100, "第二場內容", cid="id-two")]
+        convs = history.parse_conversations(data, "chatgpt")
+        self.assertEqual([c["id"] for c in convs], ["id-one", "id-two"])
+        one = history.find_conversations(convs, "id-one")
+        two = history.find_conversations(convs, "id-two")
+        self.assertIn("第一場內容", history.conversation_text(one[0]))
+        self.assertIn("第二場內容", history.conversation_text(two[0]))
+        self.assertEqual(len(history.find_conversations(convs, "同名")), 2)
+        self.assertIn("id-one", history.list_summaries(convs))
+
+    def test_search_match_count_and_nfkc(self):
+        data = [self._conv("全形", T, "Ｐｙｔｈｏｎ 很好，python 也很好，PYTHON 最好")]
+        convs = history.parse_conversations(data, "chatgpt")
+        r = history.search(convs, "python")
+        self.assertEqual(r[0]["hits"][0]["count"], 3)
+        r = history.search(convs, "ＰＹＴＨＯＮ")
+        self.assertEqual(len(r), 1)

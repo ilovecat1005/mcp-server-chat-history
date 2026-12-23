@@ -2,17 +2,17 @@
 
 把你的 ChatGPT / Claude 匯出檔變成 MCP server。設定好之後，Claude 可以直接用工具呼叫搜尋、翻閱你過去和 AI 的全部對話——「我去年問過怎麼寫 regex」這種問題，讓 AI 自己去翻。
 
-本機執行，只讀取你指定的檔案，没有網路請求。
+本機執行，只讀取你指定的檔案，沒有網路請求。
 
 ## 提供的工具
 
 | 工具 | 說明 |
 | --- | --- |
-| `search_history` | 全文搜尋所有對話，回傳命中片段（可只搜你送出的訊息） |
-| `list_conversations` | 列出對話標題、時間、訊息數 |
-| `read_conversation` | 依標題讀出完整對話內容 |
+| `search_history` | 全文搜尋所有對話（新到舊），回傳命中片段與每則符合次數（可只搜你送出的訊息） |
+| `list_conversations` | 列出對話標題、時間、訊息數與 id |
+| `read_conversation` | 依 id 或標題讀出完整對話內容（同名對話用 id 指定） |
 
-支援 ChatGPT 與 Claude 官方匯出的 `conversations.json`，自動偵測格式。
+支援 ChatGPT 與 Claude 官方匯出的 `conversations.json`，自動偵測格式。ChatGPT 只讀目前分支（從 `current_node` 沿 parent 往回），已改掉的舊回答不會混進來。搜尋做 NFKC 正規化，全形半形互找、忽略大小寫。
 
 ## 安裝與設定
 

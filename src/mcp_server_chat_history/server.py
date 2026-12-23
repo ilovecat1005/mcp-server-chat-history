@@ -23,15 +23,15 @@ def search_history(query: str, only_my_messages: bool = False, limit: int = 20) 
     """全文搜尋使用者過去與 AI 的所有對話。query 為關鍵字；only_my_messages=True 時只搜尋使用者本人送出的訊息。"""
     results = history.search(_state["convs"], query, only_my_messages=only_my_messages, limit=limit)
     if not results:
-        return f"没有找到包含「{query}」的對話。"
+        return f"沒有找到包含「{query}」的對話。"
     lines = [f"搜尋「{query}」命中 {len(results)} 場對話：", ""]
     for r in results:
-        lines.append(f"## {r['title']}（{_fmt_date(r['created_at'])}）")
+        lines.append(f"## {r['title']}（{_fmt_date(r['created_at'])}，id: {r.get('id')}）")
         for h in r["hits"]:
             who = "我" if h["role"] == "user" else "AI"
-            lines.append(f"- [{who}] {h['snippet']}")
+            lines.append(f"- [{who}，符合 {h.get('count', 1)} 次] {h['snippet']}")
         lines.append("")
-    lines.append("用 read_conversation(title) 可以讀出完整對話。")
+    lines.append("用 read_conversation(id 或標題) 可以讀出完整對話。")
     return "\n".join(lines)
 
 
@@ -44,13 +44,13 @@ def list_conversations(limit: int = 50) -> str:
 
 @mcp.tool()
 def read_conversation(title: str) -> str:
-    """依標題（可用部分字串比對）讀出一場對話的完整內容。"""
-    matches = [c for c in _state["convs"] if title.lower() in c["title"].lower()]
+    """依 id 或標題（可用部分字串比對）讀出一場對話的完整內容。"""
+    matches = history.find_conversations(_state["convs"], title)
     if not matches:
-        return f"找不到標題包含「{title}」的對話。可用 list_conversations 先看有哪些。"
+        return f"找不到 id 或標題包含「{title}」的對話。可用 list_conversations 先看有哪些。"
     if len(matches) > 1:
-        names = "、".join(f"「{c['title']}」" for c in matches[:5])
-        return f"有 {len(matches)} 場對話符合，請用更完整的標題：{names}"
+        names = "、".join(f"「{c['title']}」（id: {c.get('id')}）" for c in matches[:5])
+        return f"有 {len(matches)} 場對話符合，請用 id 指定要讀哪一場：{names}"
     return history.conversation_text(matches[0])
 
 
