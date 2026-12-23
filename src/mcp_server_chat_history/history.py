@@ -1,7 +1,9 @@
 # mcp-server-chat-history — 解析與搜尋邏輯（純 Python，不含 MCP 協定層）
 
+import hashlib
 import json
 import re
+import unicodedata
 from datetime import datetime, timezone
 
 
@@ -48,14 +50,46 @@ def parse_conversations(data, fmt):
             continue
         conv = _parse_chatgpt(raw) if fmt == "chatgpt" else _parse_claude(raw)
         if conv and conv["messages"]:
+            if not conv.get("id"):
+                seed = f"{conv['title']}|{conv.get('created_at')}|{conv['messages'][0]['text'][:80]}"
+                conv["id"] = "conv-" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:12]
             convs.append(conv)
     convs.sort(key=lambda c: c.get("created_at") or 0)
     return convs
 
 
+def _chatgpt_branch_nodes(conv):
+    mapping = conv.get("mapping") or {}
+    if not mapping:
+        return []
+    if not any((node or {}).get("parent") or (node or {}).get("children")
+               for node in mapping.values()):
+        # 舊格式沒有樹結構，全部節點依時間排序
+        nodes = list(mapping.values())
+        nodes.sort(key=lambda n: ((n or {}).get("message") or {}).get("create_time") or 0)
+        return nodes
+    current = conv.get("current_node")
+    if current not in mapping:
+        # 沒有 current_node 時，用最新訊息的末端節點
+        leaves = [nid for nid, node in mapping.items()
+                  if not (node or {}).get("children")]
+        def leaf_time(nid):
+            m = (mapping[nid] or {}).get("message") or {}
+            return m.get("create_time") or 0
+        current = max(leaves, key=leaf_time) if leaves else None
+    chain = []
+    seen = set()
+    while current and current in mapping and current not in seen:
+        seen.add(current)
+        chain.append(mapping[current])
+        current = (mapping[current] or {}).get("parent")
+    chain.reverse()
+    return chain
+
+
 def _parse_chatgpt(conv):
     messages = []
-    for node in (conv.get("mapping") or {}).values():
+    for node in _chatgpt_branch_nodes(conv):
         m = (node or {}).get("message")
         if not m:
             continue
@@ -67,8 +101,8 @@ def _parse_chatgpt(conv):
         if not text:
             continue
         messages.append({"role": role, "ts": _ts_to_ms(m.get("create_time")), "text": text})
-    messages.sort(key=lambda x: x["ts"] or 0)
-    return {"title": (conv.get("title") or "").strip() or "未命名對話",
+    return {"id": conv.get("id") or conv.get("conversation_id"),
+            "title": (conv.get("title") or "").strip() or "未命名對話",
             "created_at": _ts_to_ms(conv.get("create_time")), "messages": messages}
 
 
@@ -87,37 +121,64 @@ def _parse_claude(conv):
         if not text:
             continue
         messages.append({"role": role, "ts": _ts_to_ms(m.get("created_at")), "text": text})
-    return {"title": (conv.get("name") or "").strip() or "未命名對話",
+    return {"id": conv.get("uuid") or conv.get("id"),
+            "title": (conv.get("name") or "").strip() or "未命名對話",
             "created_at": _ts_to_ms(conv.get("created_at")), "messages": messages}
 
 
+def _normalize(text):
+    """NFKC 正規化並忽略大小寫，回傳 (正規化文字, 每字對應原文索引)。"""
+    out = []
+    index_map = []
+    for i, ch in enumerate(text):
+        normalized = unicodedata.normalize("NFKC", ch).lower()
+        for c in normalized:
+            out.append(c)
+            index_map.append(i)
+    return "".join(out), index_map
+
+
 def search(convs, query, only_my_messages=False, limit=20):
-    """全文搜尋，回傳 [{title, created_at, hits: [{role, ts, snippet}]}]。"""
-    q = query.strip().lower()
+    """全文搜尋（新到舊），回傳 [{id, title, created_at, hits: [{role, ts, snippet, count}]}]。"""
+    q = unicodedata.normalize("NFKC", query.strip()).lower()
     if not q:
         return []
     radius = 60
     results = []
-    for conv in convs:
+    for conv in sorted(convs, key=lambda c: c.get("created_at") or 0, reverse=True):
         hits = []
         for msg in conv["messages"]:
             if only_my_messages and msg["role"] != "user":
                 continue
-            lower = msg["text"].lower()
-            idx = lower.find(q)
-            if idx == -1:
+            normalized, index_map = _normalize(msg["text"])
+            count = normalized.count(q)
+            if count == 0:
                 continue
-            start = max(0, idx - radius)
-            end = min(len(msg["text"]), idx + len(q) + radius)
+            idx = normalized.find(q)
+            orig_start = index_map[idx]
+            orig_end = index_map[idx + len(q) - 1] + 1
+            start = max(0, orig_start - radius)
+            end = min(len(msg["text"]), orig_end + radius)
             snippet = ("…" if start > 0 else "") + msg["text"][start:end] + ("…" if end < len(msg["text"]) else "")
-            hits.append({"role": msg["role"], "ts": msg["ts"], "snippet": snippet})
+            hits.append({"role": msg["role"], "ts": msg["ts"], "snippet": snippet, "count": count})
             if len(hits) >= 5:
                 break
         if hits:
-            results.append({"title": conv["title"], "created_at": conv["created_at"], "hits": hits})
+            results.append({"id": conv.get("id"), "title": conv["title"],
+                            "created_at": conv["created_at"], "hits": hits})
         if len(results) >= limit:
             break
     return results
+
+
+def find_conversations(convs, title_or_id):
+    """先用 id 精確比對，找不到再用標題子字串比對。"""
+    exact = [c for c in convs if c.get("id") == title_or_id]
+    if exact:
+        return exact
+    needle = unicodedata.normalize("NFKC", title_or_id).lower()
+    return [c for c in convs
+            if needle in unicodedata.normalize("NFKC", c["title"]).lower()]
 
 
 def conversation_text(conv, max_chars=40000):
@@ -136,9 +197,9 @@ def conversation_text(conv, max_chars=40000):
 
 def list_summaries(convs, limit=50):
     out = []
-    for conv in convs[-limit:]:
+    for conv in list(reversed(convs[-limit:])):
         date = ""
         if conv.get("created_at"):
             date = datetime.fromtimestamp(conv["created_at"] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
-        out.append(f"- {conv['title']}（{date}，{len(conv['messages'])} 則訊息）")
+        out.append(f"- {conv['title']}（{date}，{len(conv['messages'])} 則訊息，id: {conv.get('id')}）")
     return "\n".join(out)
